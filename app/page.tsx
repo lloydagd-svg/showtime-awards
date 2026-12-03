@@ -19,25 +19,23 @@ type Category = {
   position: number;
 };
 
-type ProfileCategory = {
-  profile_id: string;
-  category_id: number;
-};
-
 type PodiumRow = {
   id: number;
   category_id: number;
   rank: number;
   nominee_id: string;
+  nominee2_id: string | null;
   votes_count: number;
   percentage: number;
   revealed_at: string;
   categories: { name: string } | null;
   profiles: Profile | null;
+  profiles2: Profile | null;
 };
 
 type Ranking = {
   nominee_id: string;
+  nominee2_id: string | null;
   total: number;
   percentage: number;
   rank: number;
@@ -51,64 +49,73 @@ export default function Home() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [members, setMembers] = useState<Profile[]>([]);
-  const [profileCategories, setProfileCategories] = useState<ProfileCategory[]>([]);
-  const [votes, setVotes] = useState<Record<number, string>>({});
   const [podium, setPodium] = useState<PodiumRow[]>([]);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [ranking, setRanking] = useState<Ranking[]>([]);
   const [tiebreak, setTiebreak] = useState<string[]>([]);
   const [shown, setShown] = useState<Record<number, number>>({});
-
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [pseudonym, setPseudonym] = useState("");
   const [mode, setMode] = useState<"login" | "signup">("signup");
-  const [signupCategoryIds, setSignupCategoryIds] = useState<number[]>([]);
-  const [selected, setSelected] = useState<Record<number, string>>({});
-
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [tab, setTab] = useState<"vote" | "ceremony" | "admin">("vote");
+  const [tab, setTab] = useState<"categories" | "ceremony" | "admin">("categories");
   const [isAdmin, setIsAdmin] = useState(false);
   const [eventDate, setEventDate] = useState("");
   const [eventOpen, setEventOpen] = useState(false);
   const [adminCategory, setAdminCategory] = useState<number | "">("");
+  const [myVotes, setMyVotes] = useState<number[]>([]);
+  const [selections, setSelections] = useState<Record<number, string>>({});
+  const [duoSelections, setDuoSelections] = useState<Record<number, [string, string]>>({});
 
   async function loadData(currentUser: User) {
-    const [p, c, v, w, a, e, pc] = await Promise.all([
+    const [p, c, w, a, e, v] = await Promise.all([
       supabase.from("profiles")
         .select("id,display_name,pseudonym,photo_url,approved")
-        .eq("id", currentUser.id).maybeSingle(),
+        .eq("id", currentUser.id)
+        .maybeSingle(),
 
       supabase.from("categories")
-        .select("id,name,group_name,position").order("position"),
-
-      supabase.from("votes")
-        .select("category_id,nominee_id")
-        .eq("voter_id", currentUser.id),
+        .select("id,name,group_name,position")
+        .order("position"),
 
       supabase.from("podium")
-        .select("id,category_id,rank,nominee_id,votes_count,percentage,revealed_at,categories(name),profiles(id,display_name,pseudonym,photo_url,approved)")
+        .select(`
+          id,category_id,rank,nominee_id,nominee2_id,
+          votes_count,percentage,revealed_at,
+          categories(name),
+          profiles!podium_nominee_id_fkey(id,display_name,pseudonym,photo_url,approved),
+          profiles2:profiles!podium_nominee2_id_fkey(id,display_name,pseudonym,photo_url,approved)
+        `)
         .eq("revealed", true)
         .order("revealed_at", { ascending: false })
         .order("rank"),
 
       supabase.from("admin_users")
         .select("user_id")
-        .eq("user_id", currentUser.id).maybeSingle(),
+        .eq("user_id", currentUser.id)
+        .maybeSingle(),
 
       supabase.from("event_settings")
         .select("scheduled_at,ceremony_open")
-        .eq("id", 1).maybeSingle(),
+        .eq("id", 1)
+        .maybeSingle(),
 
-      supabase.from("profile_categories")
-        .select("profile_id,category_id")
+      supabase.from("votes")
+        .select("category_id")
+        .eq("voter_id", currentUser.id)
     ]);
+
+    if (p.error) setMessage(p.error.message);
+    if (c.error) setMessage(c.error.message);
+    if (w.error) setMessage(w.error.message);
+    if (v.error) setMessage(v.error.message);
 
     const admin = !!a.data;
 
-    const { data: memberRows } = admin
+    const { data: memberRows, error: memberError } = admin
       ? await supabase.from("profiles")
           .select("id,display_name,pseudonym,photo_url,approved")
           .order("display_name")
@@ -117,20 +124,13 @@ export default function Home() {
           .eq("approved", true)
           .order("display_name");
 
+    if (memberError) setMessage(memberError.message);
+
     if (p.data) setProfile(p.data as Profile);
     if (c.data) setCategories(c.data as Category[]);
     if (memberRows) setMembers(memberRows as Profile[]);
-    if (pc.data) setProfileCategories(pc.data as ProfileCategory[]);
-    
-    if (v.data) {
-      const mapped: Record<number, string> = {};
-      v.data.forEach((x: any) => {
-        mapped[x.category_id] = x.nominee_id;
-      });
-      setVotes(mapped);
-    }
-
     if (w.data) setPodium(w.data as unknown as PodiumRow[]);
+    if (v.data) setMyVotes(v.data.map((row: any) => Number(row.category_id)));
 
     setIsAdmin(admin);
 
@@ -145,13 +145,6 @@ export default function Home() {
   }
 
   useEffect(() => {
-    supabase.from("categories")
-      .select("id,name,group_name,position")
-      .order("position")
-      .then(({ data }) => {
-        if (data) setCategories(data as Category[]);
-      });
-
     supabase.auth.getUser().then(({ data }) => {
       setUser(data.user);
       if (data.user) loadData(data.user);
@@ -160,14 +153,15 @@ export default function Home() {
     const { data: listener } = supabase.auth.onAuthStateChange(
       (_event, session) => {
         setUser(session?.user ?? null);
+
         if (session?.user) {
           loadData(session.user);
         } else {
           setProfile(null);
           setIsAdmin(false);
           setMembers([]);
-          setProfileCategories([]);
-          setVotes({});
+          setMyVotes([]);
+          setPodium([]);
         }
       }
     );
@@ -175,31 +169,33 @@ export default function Home() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  const grouped = useMemo(() =>
-    categories.reduce((acc, c) => {
-      (acc[c.group_name] ||= []).push(c);
-      return acc;
-    }, {} as Record<string, Category[]>),
+  const grouped = useMemo(
+    () =>
+      categories.reduce((acc, c) => {
+        (acc[c.group_name] ||= []).push(c);
+        return acc;
+      }, {} as Record<string, Category[]>),
     [categories]
   );
 
   const podiumByCat = useMemo(() => {
     const m: Record<number, PodiumRow[]> = {};
-    podium.forEach(r => {
+
+    podium.forEach((r) => {
       (m[r.category_id] ||= []).push(r);
     });
-    return Object.entries(m).map(([k, v]) => [
-      Number(k),
-      v.sort((a, b) => a.rank - b.rank)
-    ] as [number, PodiumRow[]]);
+
+    return Object.entries(m).map(
+      ([k, v]) =>
+        [Number(k), v.sort((a, b) => a.rank - b.rank)] as [
+          number,
+          PodiumRow[]
+        ]
+    );
   }, [podium]);
 
-  function toggleSignupCategory(id: number) {
-    setSignupCategoryIds(current =>
-      current.includes(id)
-        ? current.filter(x => x !== id)
-        : [...current, id]
-    );
+  function isDuo(cat: Category) {
+    return /meilleur\s+duo/i.test(cat.name);
   }
 
   async function authenticate() {
@@ -208,32 +204,21 @@ export default function Home() {
 
     try {
       if (mode === "signup") {
-        if (signupCategoryIds.length === 0) {
-          throw new Error("Choisis au moins une catégorie.");
-        }
-
         const { error } = await supabase.auth.signUp({
           email,
           password,
           options: {
             data: {
               display_name: displayName.trim(),
-              pseudonym: pseudonym.trim(),
-              category_ids: signupCategoryIds
+              pseudonym: pseudonym.trim()
             }
           }
         });
 
         if (error) throw error;
 
-        if (photoFile) {
-          try {
-            localStorage.setItem("showtime_pending_photo", "1");
-          } catch {}
-        }
-
         setMessage(
-          "Inscription envoyée. Vérifie ton e-mail pour confirmer ton compte. Ton profil restera en attente de validation par l’administrateur."
+          "Inscription envoyée. Vérifie ton e-mail. Ton profil attend la validation de l’administrateur."
         );
       } else {
         const { error } = await supabase.auth.signInWithPassword({
@@ -242,6 +227,7 @@ export default function Home() {
         });
 
         if (error) throw error;
+
         setMessage("Connexion réussie.");
       }
     } catch (e: any) {
@@ -252,16 +238,49 @@ export default function Home() {
   }
 
   async function castVote(category: Category) {
-    const nominee = selected[category.id];
+    if (!user || !profile) return;
 
-    if (!nominee || !user || !profile?.approved) return;
+    if (!profile.approved) {
+      setMessage("Ton inscription doit d'abord être approuvée.");
+      return;
+    }
 
-    const eligible = profileCategories.some(
-      pc => pc.profile_id === nominee && Number(pc.category_id) === category.id
-    );
+    if (!eventOpen) {
+      setMessage("Les votes ne sont pas encore ouverts.");
+      return;
+    }
 
-    if (!eligible) {
-      setMessage("Ce membre n'est pas inscrit dans cette catégorie.");
+    if (myVotes.includes(category.id)) {
+      setMessage("Tu as déjà voté dans cette catégorie.");
+      return;
+    }
+
+    const duo = isDuo(category);
+    const first = duo
+      ? duoSelections[category.id]?.[0]
+      : selections[category.id];
+    const second = duo ? duoSelections[category.id]?.[1] : null;
+
+    if (!first || (duo && !second)) {
+      setMessage(
+        duo
+          ? "Choisis les deux membres du duo."
+          : "Choisis un candidat."
+      );
+      return;
+    }
+
+    if (duo && first === second) {
+      setMessage("Les deux membres du duo doivent être différents.");
+      return;
+    }
+
+    const validIds = members
+      .filter((m) => m.approved)
+      .map((m) => m.id);
+
+    if (!validIds.includes(first) || (second && !validIds.includes(second))) {
+      setMessage("Un des candidats sélectionnés n'est pas disponible.");
       return;
     }
 
@@ -271,7 +290,8 @@ export default function Home() {
     const { error } = await supabase.from("votes").insert({
       voter_id: user.id,
       category_id: category.id,
-      nominee_id: nominee
+      nominee_id: first,
+      nominee2_id: second
     });
 
     if (error) {
@@ -281,8 +301,8 @@ export default function Home() {
           : error.message
       );
     } else {
-      setVotes(v => ({ ...v, [category.id]: nominee }));
-      setMessage("Vote enregistré.");
+      setMyVotes((old) => [...old, category.id]);
+      setMessage("Ton vote a bien été enregistré.");
     }
 
     setBusy(false);
@@ -300,7 +320,9 @@ export default function Home() {
     });
 
     setMessage(
-      error ? error.message : "Paramètres de cérémonie enregistrés."
+      error
+        ? error.message
+        : "Paramètres de cérémonie enregistrés."
     );
 
     setBusy(false);
@@ -323,10 +345,12 @@ export default function Home() {
 
     const path = `${user.id}/avatar-${Date.now()}.${ext}`;
 
-    const up = await supabase.storage.from("avatars").upload(path, file, {
-      upsert: true,
-      contentType: file.type
-    });
+    const up = await supabase.storage
+      .from("avatars")
+      .upload(path, file, {
+        upsert: true,
+        contentType: file.type
+      });
 
     if (up.error) {
       setMessage(up.error.message);
@@ -350,27 +374,39 @@ export default function Home() {
   async function loadRanking() {
     if (!adminCategory) return;
 
+    setBusy(true);
+
     const { data, error } = await supabase.rpc("admin_ranking", {
       p_category_id: Number(adminCategory)
     });
 
     if (error) {
       setMessage(error.message);
+      setBusy(false);
       return;
     }
 
-    setRanking((data || []).map((r: any) => ({
-      nominee_id: r.nominee_id,
-      total: Number(r.total),
-      percentage: Number(r.percentage),
-      rank: r.rank,
-      is_tied: r.is_tied
-    })));
+    setRanking(
+      (data || []).map((r: any) => ({
+        nominee_id: r.nominee_id,
+        nominee2_id: r.nominee2_id ?? null,
+        total: Number(r.total),
+        percentage: Number(r.percentage),
+        rank: r.rank,
+        is_tied: r.is_tied
+      }))
+    );
 
     setTiebreak([]);
+    setBusy(false);
   }
 
-  const topTied = ranking.filter(r => r.is_tied && r.rank <= 3);
+  const topTied = ranking.filter((r) => r.is_tied && r.rank <= 3);
+
+  function memberName(id: string | null) {
+    if (!id) return "Membre";
+    return members.find((m) => m.id === id)?.display_name || "Membre";
+  }
 
   async function publishPodium() {
     if (!adminCategory) return;
@@ -384,11 +420,9 @@ export default function Home() {
 
     setMessage(
       error
-        ? (
-            error.message.includes("EGALITE")
-              ? "Égalité détectée : choisis l'ordre des ex æquo ci-dessous."
-              : error.message
-          )
+        ? error.message.includes("EGALITE")
+          ? "Égalité détectée : choisis l'ordre des ex æquo ci-dessous."
+          : error.message
         : "Podium calculé et révélé à tous les participants."
     );
 
@@ -441,45 +475,29 @@ export default function Home() {
             </button>
           </div>
 
-          {mode === "signup" && <>
-            <label>Nom à afficher</label>
-            <input
-              value={displayName}
-              onChange={e => setDisplayName(e.target.value)}
-              placeholder="Ton nom"
-            />
+          {mode === "signup" && (
+            <>
+              <label>Nom à afficher</label>
+              <input
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Ton nom"
+              />
 
-            <label>Pseudonyme</label>
-            <input
-              value={pseudonym}
-              onChange={e => setPseudonym(e.target.value)}
-              placeholder="Ton pseudo"
-            />
-
-            <label>Choisis tes catégories</label>
-            <p className="notice">
-              Tu peux choisir plusieurs catégories. Tu apparaîtras comme candidat uniquement dans celles-ci.
-            </p>
-
-            <div className="signup-categories">
-              {categories.map(cat => (
-                <label className="checkline" key={cat.id}>
-                  <input
-                    type="checkbox"
-                    checked={signupCategoryIds.includes(cat.id)}
-                    onChange={() => toggleSignupCategory(cat.id)}
-                  />
-                  {cat.name}
-                </label>
-              ))}
-            </div>
-          </>}
+              <label>Pseudonyme</label>
+              <input
+                value={pseudonym}
+                onChange={(e) => setPseudonym(e.target.value)}
+                placeholder="Ton pseudo"
+              />
+            </>
+          )}
 
           <label>Adresse e-mail</label>
           <input
             type="email"
             value={email}
-            onChange={e => setEmail(e.target.value)}
+            onChange={(e) => setEmail(e.target.value)}
             placeholder="nom@exemple.com"
           />
 
@@ -487,7 +505,7 @@ export default function Home() {
           <input
             type="password"
             value={password}
-            onChange={e => setPassword(e.target.value)}
+            onChange={(e) => setPassword(e.target.value)}
             placeholder="Au moins 8 caractères"
           />
 
@@ -497,14 +515,8 @@ export default function Home() {
               busy ||
               !email ||
               !password ||
-              (
-                mode === "signup" &&
-                (
-                  !displayName.trim() ||
-                  !pseudonym.trim() ||
-                  signupCategoryIds.length === 0
-                )
-              )
+              (mode === "signup" &&
+                (!displayName.trim() || !pseudonym.trim()))
             }
             onClick={authenticate}
           >
@@ -516,7 +528,8 @@ export default function Home() {
           </button>
 
           <p className="notice">
-            Toute inscription doit être approuvée par l’administrateur avant de pouvoir voter.
+            Toute inscription doit être approuvée par l'administrateur avant
+            de pouvoir accéder au site.
           </p>
 
           {message && <p className="message">{message}</p>}
@@ -545,18 +558,25 @@ export default function Home() {
         <p className="subhead">@{profile?.pseudonym || "membre"}</p>
 
         <div className="photo-box">
-          {profile?.photo_url
-            ? <img className="face-small" src={profile.photo_url} alt="" />
-            : <div className="face-small face-empty">+</div>}
+          {profile?.photo_url ? (
+            <img className="face-small" src={profile.photo_url} alt="" />
+          ) : (
+            <div className="face-small face-empty">+</div>
+          )}
 
           <label className="photo-label">
-            {profile?.photo_url ? "Changer ma photo" : "Ajouter ma photo de profil"}
+            {profile?.photo_url
+              ? "Changer ma photo"
+              : "Ajouter ma photo de profil"}
             <input
               type="file"
               accept="image/*"
-              onChange={e => {
+              onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) uploadPhoto(f);
+                if (f) {
+                  setPhotoFile(f);
+                  uploadPhoto(f);
+                }
               }}
             />
           </label>
@@ -564,17 +584,18 @@ export default function Home() {
 
         {!profile?.approved && (
           <div className="pending">
-            Ton inscription est en attente de validation. Tu pourras voter après approbation.
+            Ton inscription est en attente de validation. Tu pourras accéder
+            au contenu après approbation.
           </div>
         )}
       </section>
 
       <nav className="main-tabs">
         <button
-          className={tab === "vote" ? "active" : ""}
-          onClick={() => setTab("vote")}
+          className={tab === "categories" ? "active" : ""}
+          onClick={() => setTab("categories")}
         >
-          Catégories & votes
+          Catégories
         </button>
 
         <button
@@ -594,28 +615,33 @@ export default function Home() {
         )}
       </nav>
 
-      {tab === "vote" && (
+      {tab === "categories" && (
         <section className="content">
           <div className="section-heading">
             <p className="eyebrow">LES DISTINCTIONS</p>
-            <h2>Choisis tes favoris</h2>
+            <h2>Les catégories</h2>
             <p>
-              Un seul vote par catégorie. Les résultats restent cachés jusqu’à leur révélation.
+              Chaque membre approuvé peut être choisi dans toutes les
+              catégories.
             </p>
           </div>
+
+          {!profile?.approved && (
+            <p className="pending">
+              Tu dois attendre l'approbation de ton inscription pour voter.
+            </p>
+          )}
 
           {Object.entries(grouped).map(([group, items]) => (
             <div className="group" key={group}>
               <h3>{group}</h3>
 
               <div className="category-grid">
-                {items.map(cat => {
-                  const eligibleMembers = members.filter(m =>
-                    m.id !== user.id &&
-                    profileCategories.some(pc =>
-                      pc.profile_id === m.id &&
-                      Number(pc.category_id) === cat.id
-                    )
+                {items.map((cat) => {
+                  const duo = isDuo(cat);
+                  const alreadyVoted = myVotes.includes(cat.id);
+                  const candidates = members.filter(
+                    (m) => m.approved && m.id !== user.id
                   );
 
                   return (
@@ -626,53 +652,93 @@ export default function Home() {
 
                       <h4>{cat.name}</h4>
 
-                      {votes[cat.id] ? (
-                        <p className="voted">Vote enregistré ✓</p>
+                      {!profile?.approved ? (
+                        <p className="notice">En attente d'approbation</p>
+                      ) : alreadyVoted ? (
+                        <p className="notice">Vote déjà enregistré ✓</p>
+                      ) : !eventOpen ? (
+                        <p className="notice">Votes actuellement fermés</p>
                       ) : (
-                        <>
-                          <select
-                            value={selected[cat.id] || ""}
-                            onChange={e =>
-                              setSelected(s => ({
-                                ...s,
-                                [cat.id]: e.target.value
-                              }))
-                            }
-                            disabled={!profile?.approved || !eventOpen}
-                          >
-                            <option value="">Choisir un candidat</option>
-                            {eligibleMembers.map(m => (
-                              <option key={m.id} value={m.id}>
-                                {m.display_name} (@{m.pseudonym})
-                              </option>
-                            ))}
-                          </select>
+                        <div className="vote-area">
+                          {duo ? (
+                            <>
+                              <label>Premier membre</label>
+                              <select
+                                value={duoSelections[cat.id]?.[0] || ""}
+                                onChange={(e) =>
+                                  setDuoSelections((old) => ({
+                                    ...old,
+                                    [cat.id]: [
+                                      e.target.value,
+                                      old[cat.id]?.[1] || ""
+                                    ]
+                                  }))
+                                }
+                              >
+                                <option value="">Choisir un membre</option>
+                                {candidates.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.display_name} (@{m.pseudonym})
+                                  </option>
+                                ))}
+                              </select>
 
-                          {eligibleMembers.length === 0 && (
-                            <p className="notice">
-                              Aucun candidat inscrit dans cette catégorie.
-                            </p>
+                              <label>Deuxième membre</label>
+                              <select
+                                value={duoSelections[cat.id]?.[1] || ""}
+                                onChange={(e) =>
+                                  setDuoSelections((old) => ({
+                                    ...old,
+                                    [cat.id]: [
+                                      old[cat.id]?.[0] || "",
+                                      e.target.value
+                                    ]
+                                  }))
+                                }
+                              >
+                                <option value="">Choisir un membre</option>
+                                {candidates
+                                  .filter(
+                                    (m) =>
+                                      m.id !== duoSelections[cat.id]?.[0]
+                                  )
+                                  .map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.display_name} (@{m.pseudonym})
+                                    </option>
+                                  ))}
+                              </select>
+                            </>
+                          ) : (
+                            <>
+                              <label>Choisir un candidat</label>
+                              <select
+                                value={selections[cat.id] || ""}
+                                onChange={(e) =>
+                                  setSelections((old) => ({
+                                    ...old,
+                                    [cat.id]: e.target.value
+                                  }))
+                                }
+                              >
+                                <option value="">Sélectionner un membre</option>
+                                {candidates.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.display_name} (@{m.pseudonym})
+                                  </option>
+                                ))}
+                              </select>
+                            </>
                           )}
 
                           <button
                             className="gold-button"
-                            disabled={
-                              !profile?.approved ||
-                              !eventOpen ||
-                              !selected[cat.id] ||
-                              busy
-                            }
+                            disabled={busy}
                             onClick={() => castVote(cat)}
                           >
                             Valider mon vote
                           </button>
-
-                          {!eventOpen && (
-                            <p className="notice">
-                              Les votes ne sont pas encore ouverts.
-                            </p>
-                          )}
-                        </>
+                        </div>
                       )}
                     </article>
                   );
@@ -695,7 +761,8 @@ export default function Home() {
             <p className="eyebrow">LE GRAND SOIR</p>
             <h2>Les révélations</h2>
             <p>
-              Le podium de chaque catégorie apparaît ici lorsque l’administrateur lance la révélation.
+              Le podium de chaque catégorie apparaît ici lorsque
+              l'administrateur lance la révélation.
             </p>
           </div>
 
@@ -703,8 +770,8 @@ export default function Home() {
             <div className="podium-list">
               {podiumByCat.map(([catId, rows]) => {
                 const step = shown[catId] ?? 0;
-                const first = rows.find(r => r.rank === 1);
-                const others = rows.filter(r => r.rank > 1);
+                const first = rows.find((r) => r.rank === 1);
+                const others = rows.filter((r) => r.rank > 1);
 
                 return (
                   <article className="podium-card" key={catId}>
@@ -718,9 +785,10 @@ export default function Home() {
                         <button
                           className="gold-button"
                           onClick={() => {
-                            setShown(x => ({ ...x, [catId]: 1 }));
+                            setShown((x) => ({ ...x, [catId]: 1 }));
                             setTimeout(
-                              () => setShown(x => ({ ...x, [catId]: 2 })),
+                              () =>
+                                setShown((x) => ({ ...x, [catId]: 2 })),
                               3200
                             );
                           }}
@@ -732,21 +800,74 @@ export default function Home() {
 
                     {step >= 1 && first && (
                       <div className="winner-spot">
-                        <div className={"face-wrap " + (step === 1 ? "face-anim" : "")}>
-                          {first.profiles?.photo_url
-                            ? <img className="face" src={first.profiles.photo_url} alt={first.profiles.display_name} />
-                            : <div className="face face-empty">
-                                {(first.profiles?.display_name || "?").slice(0, 1)}
-                              </div>}
-                          <span className="crown">👑</span>
+                        <div className="duo-winner">
+                          <div className="winner-person">
+                            <div
+                              className={
+                                "face-wrap " +
+                                (step === 1 ? "face-anim" : "")
+                              }
+                            >
+                              {first.profiles?.photo_url ? (
+                                <img
+                                  className="face"
+                                  src={first.profiles.photo_url}
+                                  alt={first.profiles.display_name}
+                                />
+                              ) : (
+                                <div className="face face-empty">
+                                  {(first.profiles?.display_name || "?").slice(
+                                    0,
+                                    1
+                                  )}
+                                </div>
+                              )}
+                              <span className="crown">👑</span>
+                            </div>
+                            <h3 className="winner-name">
+                              {first.profiles?.display_name}
+                            </h3>
+                            <p className="winner-pseudo">
+                              @{first.profiles?.pseudonym}
+                            </p>
+                          </div>
+
+                          {first.nominee2_id && (
+                            <>
+                              <div className="duo-plus">+</div>
+                              <div className="winner-person">
+                                <div
+                                  className={
+                                    "face-wrap " +
+                                    (step === 1 ? "face-anim" : "")
+                                  }
+                                >
+                                  {first.profiles2?.photo_url ? (
+                                    <img
+                                      className="face"
+                                      src={first.profiles2.photo_url}
+                                      alt={first.profiles2.display_name}
+                                    />
+                                  ) : (
+                                    <div className="face face-empty">
+                                      {(
+                                        first.profiles2?.display_name || "?"
+                                      ).slice(0, 1)}
+                                    </div>
+                                  )}
+                                  <span className="crown">👑</span>
+                                </div>
+                                <h3 className="winner-name">
+                                  {first.profiles2?.display_name}
+                                </h3>
+                                <p className="winner-pseudo">
+                                  @{first.profiles2?.pseudonym}
+                                </p>
+                              </div>
+                            </>
+                          )}
                         </div>
 
-                        <h3 className="winner-name">
-                          {first.profiles?.display_name}
-                        </h3>
-                        <p className="winner-pseudo">
-                          @{first.profiles?.pseudonym}
-                        </p>
                         <div className="pct-big">
                           {Number(first.percentage).toFixed(1)}%
                         </div>
@@ -758,15 +879,33 @@ export default function Home() {
 
                     {step >= 2 && (
                       <div className="runner-ups">
-                        {others.map(r => (
+                        {others.map((r) => (
                           <div className="runner" key={r.id}>
                             <span className="rank-badge">{r.rank}</span>
-                            {r.profiles?.photo_url
-                              ? <img className="face-small" src={r.profiles.photo_url} alt="" />
-                              : <div className="face-small face-empty">
-                                  {(r.profiles?.display_name || "?").slice(0, 1)}
-                                </div>}
+
+                            {r.profiles?.photo_url ? (
+                              <img
+                                className="face-small"
+                                src={r.profiles.photo_url}
+                                alt=""
+                              />
+                            ) : (
+                              <div className="face-small face-empty">
+                                {(r.profiles?.display_name || "?").slice(0, 1)}
+                              </div>
+                            )}
+
                             <strong>{r.profiles?.display_name}</strong>
+
+                            {r.nominee2_id && (
+                              <>
+                                <span> + </span>
+                                <strong>
+                                  {r.profiles2?.display_name || "Membre"}
+                                </strong>
+                              </>
+                            )}
+
                             <span className="pct-small">
                               {Number(r.percentage).toFixed(1)}%
                             </span>
@@ -782,7 +921,7 @@ export default function Home() {
             <div className="empty-state">
               <div className="trophy">🏆</div>
               <h3>Le suspense continue…</h3>
-              <p>Aucun podium n’a encore été révélé.</p>
+              <p>Aucun podium n'a encore été révélé.</p>
             </div>
           )}
         </section>
@@ -793,49 +932,58 @@ export default function Home() {
           <div className="section-heading">
             <p className="eyebrow">ESPACE PRIVÉ</p>
             <h2>Administration</h2>
-            <p>Valide les inscriptions et contrôle chaque révélation.</p>
+            <p>
+              Valide les inscriptions et contrôle chaque révélation.
+            </p>
           </div>
 
           <div className="admin-grid">
             <article className="panel">
               <h3>Inscriptions en attente</h3>
 
-              {members.filter(m => !m.approved).length === 0 && (
-                <p className="muted">Aucune demande en attente visible.</p>
+              {members.filter((m) => !m.approved).length === 0 && (
+                <p className="muted">
+                  Aucune demande en attente visible.
+                </p>
               )}
 
-              {members.filter(m => !m.approved).map(m => (
-                <div className="member-row" key={m.id}>
-                  <span>
-                    {m.display_name} <small>@{m.pseudonym}</small>
-                  </span>
-                  <button onClick={() => approveMember(m.id, true)}>
-                    Approuver
-                  </button>
-                  <button
-                    className="reject"
-                    onClick={() => approveMember(m.id, false)}
-                  >
-                    Refuser
-                  </button>
-                </div>
-              ))}
+              {members
+                .filter((m) => !m.approved)
+                .map((m) => (
+                  <div className="member-row" key={m.id}>
+                    <span>
+                      {m.display_name} <small>@{m.pseudonym}</small>
+                    </span>
+
+                    <button onClick={() => approveMember(m.id, true)}>
+                      Approuver
+                    </button>
+
+                    <button
+                      className="reject"
+                      onClick={() => approveMember(m.id, false)}
+                    >
+                      Refuser
+                    </button>
+                  </div>
+                ))}
             </article>
 
             <article className="panel">
               <h3>Horaire et contrôle</h3>
+
               <label>Date et heure prévues</label>
               <input
                 type="datetime-local"
                 value={eventDate}
-                onChange={e => setEventDate(e.target.value)}
+                onChange={(e) => setEventDate(e.target.value)}
               />
 
               <label className="checkline">
                 <input
                   type="checkbox"
                   checked={eventOpen}
-                  onChange={e => setEventOpen(e.target.checked)}
+                  onChange={(e) => setEventOpen(e.target.checked)}
                 />
                 Cérémonie ouverte
               </label>
@@ -849,71 +997,90 @@ export default function Home() {
               </button>
 
               <p className="notice">
-                L’heure programmée ne déclenche pas automatiquement les révélations. Tu gardes le contrôle manuel.
+                L'heure programmée ne déclenche pas automatiquement les
+                révélations. Tu gardes le contrôle manuel.
               </p>
             </article>
 
             <article className="panel">
               <h3>Podium automatique</h3>
+
               <p className="notice">
-                Le site compte les voix et calcule les pourcentages. Tu n'as qu'à lancer la révélation.
+                Le site compte les votes et calcule les pourcentages.
               </p>
 
               <label>Catégorie</label>
+
               <select
                 value={adminCategory}
-                onChange={e => {
-                  setAdminCategory(e.target.value ? Number(e.target.value) : "");
+                onChange={(e) => {
+                  setAdminCategory(
+                    e.target.value ? Number(e.target.value) : ""
+                  );
                   setRanking([]);
                   setTiebreak([]);
                 }}
               >
                 <option value="">Sélectionner</option>
-                {categories.map(c => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
 
               <button
                 className="outline-button"
                 onClick={loadRanking}
-                disabled={!adminCategory}
+                disabled={!adminCategory || busy}
               >
                 Voir le classement
               </button>
 
-              {ranking.map(r => (
-                <div className="count-row" key={r.nominee_id}>
+              {ranking.map((r, index) => (
+                <div
+                  className="count-row"
+                  key={`${r.nominee_id}-${r.nominee2_id || "solo"}-${index}`}
+                >
                   <span>
-                    {r.rank}. {members.find(m => m.id === r.nominee_id)?.display_name || "Membre"}
+                    {r.rank}. {memberName(r.nominee_id)}
+                    {r.nominee2_id && ` + ${memberName(r.nominee2_id)}`}
                     {r.is_tied ? " (égalité)" : ""}
                   </span>
-                  <b>{r.percentage.toFixed(1)}% · {r.total} vote(s)</b>
+
+                  <b>
+                    {r.percentage.toFixed(1)}% · {r.total} vote(s)
+                  </b>
                 </div>
               ))}
 
               {topTied.length > 0 && (
                 <div className="tie-box">
                   <p className="notice">
-                    Égalité dans le top 3. Choisis qui passe devant (clique dans l'ordre, du 1er au dernier) :
+                    Égalité dans le top 3. Choisis l'ordre des ex æquo :
                   </p>
 
-                  {topTied.map(r => {
+                  {topTied.map((r) => {
                     const idx = tiebreak.indexOf(r.nominee_id);
+
                     return (
                       <button
-                        key={r.nominee_id}
-                        className={"tie-btn " + (idx >= 0 ? "picked" : "")}
+                        key={`${r.nominee_id}-${r.nominee2_id || ""}`}
+                        className={
+                          "tie-btn " + (idx >= 0 ? "picked" : "")
+                        }
                         onClick={() =>
-                          setTiebreak(t =>
+                          setTiebreak((t) =>
                             t.includes(r.nominee_id)
-                              ? t.filter(x => x !== r.nominee_id)
+                              ? t.filter((x) => x !== r.nominee_id)
                               : [...t, r.nominee_id]
                           )
                         }
                       >
                         {idx >= 0 ? `${idx + 1}. ` : ""}
-                        {members.find(m => m.id === r.nominee_id)?.display_name || "Membre"}
+                        {memberName(r.nominee_id)}
+                        {r.nominee2_id &&
+                          ` + ${memberName(r.nominee2_id)}`}
                       </button>
                     );
                   })}
@@ -925,7 +1092,8 @@ export default function Home() {
                 disabled={
                   busy ||
                   !adminCategory ||
-                  (topTied.length > 0 && tiebreak.length < topTied.length)
+                  (topTied.length > 0 &&
+                    tiebreak.length < topTied.length)
                 }
                 onClick={publishPodium}
               >
@@ -935,7 +1103,9 @@ export default function Home() {
           </div>
 
           <p className="notice">
-            Le compte administrateur doit être activé dans Supabase avec son identifiant utilisateur. Le mot de passe ne doit jamais être placé dans le code du site.
+            Pour des raisons de sécurité, le compte administrateur doit être
+            activé dans Supabase avec son identifiant utilisateur. Le mot de
+            passe ne doit jamais être placé dans le code du site.
           </p>
         </section>
       )}
