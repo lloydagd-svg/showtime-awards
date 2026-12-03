@@ -15,7 +15,6 @@ export default function Home() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [members, setMembers] = useState<Profile[]>([]);
-  const [votes, setVotes] = useState<Record<number, string>>({});
   const [podium, setPodium] = useState<PodiumRow[]>([]);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [ranking, setRanking] = useState<Ranking[]>([]);
@@ -26,10 +25,9 @@ export default function Home() {
   const [displayName, setDisplayName] = useState("");
   const [pseudonym, setPseudonym] = useState("");
   const [mode, setMode] = useState<"login" | "signup">("signup");
-  const [selected, setSelected] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [tab, setTab] = useState<"vote" | "ceremony" | "admin">("vote");
+  const [tab, setTab] = useState<"categories" | "ceremony" | "admin">("categories");
   const [isAdmin, setIsAdmin] = useState(false);
   const [eventDate, setEventDate] = useState("");
   const [eventOpen, setEventOpen] = useState(false);
@@ -37,10 +35,9 @@ export default function Home() {
 
 
   async function loadData(currentUser: User) {
-    const [p, c, v, w, a, e] = await Promise.all([
+    const [p, c, w, a, e] = await Promise.all([
       supabase.from("profiles").select("id,display_name,pseudonym,photo_url,approved").eq("id", currentUser.id).maybeSingle(),
       supabase.from("categories").select("id,name,group_name,position").order("position"),
-      supabase.from("votes").select("category_id,nominee_id").eq("voter_id", currentUser.id),
       supabase.from("podium").select("id,category_id,rank,nominee_id,votes_count,percentage,revealed_at,categories(name),profiles(id,display_name,pseudonym,photo_url,approved)").eq("revealed", true).order("revealed_at", { ascending: false }).order("rank"),
       supabase.from("admin_users").select("user_id").eq("user_id", currentUser.id).maybeSingle(),
       supabase.from("event_settings").select("scheduled_at,ceremony_open").eq("id", 1).maybeSingle()
@@ -52,11 +49,6 @@ export default function Home() {
     if (p.data) setProfile(p.data as Profile);
     if (c.data) setCategories(c.data as Category[]);
     if (memberRows) setMembers(memberRows as Profile[]);
-    if (v.data) {
-      const mapped: Record<number, string> = {};
-      v.data.forEach((x: any) => mapped[x.category_id] = x.nominee_id);
-      setVotes(mapped);
-    }
     if (w.data) setPodium(w.data as unknown as PodiumRow[]);
     setIsAdmin(admin);
     if (e.data) {
@@ -107,16 +99,6 @@ export default function Home() {
       }
     } catch (e: any) { setMessage(e.message || "Une erreur est survenue."); }
     finally { setBusy(false); }
-  }
-
-  async function castVote(category: Category) {
-    const nominee = selected[category.id];
-    if (!nominee || !user || !profile?.approved) return;
-    setBusy(true); setMessage("");
-    const { error } = await supabase.from("votes").insert({ voter_id: user.id, category_id: category.id, nominee_id: nominee });
-    if (error) setMessage(error.code === "23505" ? "Tu as déjà voté dans cette catégorie." : error.message);
-    else { setVotes(v => ({ ...v, [category.id]: nominee })); setMessage("Vote enregistré."); }
-    setBusy(false);
   }
 
   async function saveEvent() {
@@ -188,10 +170,10 @@ export default function Home() {
         <label>Adresse e-mail</label><input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="nom@exemple.com" />
         <label>Mot de passe</label><input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Au moins 8 caractères" />
         <button className="gold-button wide" disabled={busy || !email || !password || (mode==="signup" && (!displayName.trim() || !pseudonym.trim()))} onClick={authenticate}>{busy ? "Patiente..." : mode==="signup" ? "Envoyer mon inscription" : "Se connecter"}</button>
-        <p className="notice">Toute inscription doit être approuvée par l’administrateur avant de pouvoir voter. N’utilise pas de photo ou d’informations personnelles sans autorisation.</p>
+        <p className="notice">Toute inscription doit être approuvée par l’administrateur avant de pouvoir accéder au site. N’utilise pas de photo ou d’informations personnelles sans autorisation.</p>
         {message && <p className="message">{message}</p>}
       </section>
-      <footer>© SHOWTIME AWARDS</footer>
+      <footer>©️ SHOWTIME AWARDS</footer>
     </main>
   );
 
@@ -209,27 +191,20 @@ export default function Home() {
           {profile?.photo_url ? <img className="face-small" src={profile.photo_url} alt="" /> : <div className="face-small face-empty">+</div>}
           <label className="photo-label">{profile?.photo_url ? "Changer ma photo" : "Ajouter ma photo de profil"}<input type="file" accept="image/*" onChange={e=>{const f=e.target.files?.[0]; if(f) uploadPhoto(f);}} /></label>
         </div>
-        {!profile?.approved && <div className="pending">Ton inscription est en attente de validation. Tu pourras voter après approbation.</div>}
+        {!profile?.approved && <div className="pending">Ton inscription est en attente de validation. Tu pourras accéder au contenu après approbation.</div>}
       </section>
       <nav className="main-tabs">
-        <button className={tab==="vote"?"active":""} onClick={()=>setTab("vote")}>Catégories & votes</button>
+        <button className={tab==="categories"?"active":""} onClick={()=>setTab("categories")}>Catégories</button>
         <button className={tab==="ceremony"?"active":""} onClick={()=>setTab("ceremony")}>Cérémonie</button>
         {isAdmin && <button className={tab==="admin"?"active":""} onClick={()=>setTab("admin")}>Administration</button>}
       </nav>
-      {tab==="vote" && <section className="content">
-        <div className="section-heading"><p className="eyebrow">LES DISTINCTIONS</p><h2>Choisis tes favoris</h2><p>Un seul vote par catégorie. Les résultats restent cachés jusqu’à leur révélation.</p></div>
+      {tab==="categories" && <section className="content">
+        <div className="section-heading"><p className="eyebrow">LES DISTINCTIONS</p><h2>Les catégories</h2><p>Les votes ne sont pas encore ouverts. Les podiums seront révélés lors de la cérémonie.</p></div>
         {Object.entries(grouped).map(([group, items])=><div className="group" key={group}>
           <h3>{group}</h3><div className="category-grid">
             {items.map(cat=><article className="category-card" key={cat.id}>
               <span className="number">{String(cat.position).padStart(2,"0")}</span>
               <h4>{cat.name}</h4>
-              {votes[cat.id] ? <p className="voted">Vote enregistré ✓</p> : <>
-                <select value={selected[cat.id] || ""} onChange={e=>setSelected(s=>({...s,[cat.id]:e.target.value}))} disabled={!profile?.approved}>
-                  <option value="">Choisir un membre</option>
-                  {members.filter(m=>m.id!==user.id).map(m=><option key={m.id} value={m.id}>{m.display_name} (@{m.pseudonym})</option>)}
-                </select>
-                <button className="gold-button" disabled={!profile?.approved || !selected[cat.id] || busy} onClick={()=>castVote(cat)}>Valider mon vote</button>
-              </>}
             </article>)}
           </div></div>)}
         {!categories.length && <p className="notice">Les catégories ne sont pas encore chargées. Vérifie que le script SQL a été exécuté dans Supabase.</p>}
@@ -272,7 +247,8 @@ export default function Home() {
         <p className="notice">Pour des raisons de sécurité, le compte administrateur doit être activé dans Supabase avec son identifiant utilisateur. Le mot de passe ne doit jamais être placé dans le code du site.</p>
       </section>}
       {message && <p className="toast">{message}</p>}
-      <footer>© SHOWTIME AWARDS · Excellence • Respect • Célébration</footer>
+      <footer>©️ SHOWTIME AWARDS · Excellence • Respect • Célébration</footer>
     </main>
   );
 }
+
