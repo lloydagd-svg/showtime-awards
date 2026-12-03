@@ -38,3 +38,4 @@ body{background:#050403}
 .stage-bg .vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 50%,transparent 45%,#000000b0 100%)}
 @media(max-width:700px){.stage-bg .curtain{width:9%}.stage-bg .pedestal{width:12%}.stage-bg .podium-base{width:70%}}
 @media(prefers-reduced-motion:reduce){.stage-bg .beam,.stage-bg .sparkles{animation:none}}
+html{background:#050403}body{background:transparent!important}
