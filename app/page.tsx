@@ -39,7 +39,6 @@ type Ranking = {
   total: number;
   percentage: number;
   rank: number;
-  is_tied: boolean;
 };
 
 const supabase = getSupabase();
@@ -50,9 +49,7 @@ export default function Home() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [members, setMembers] = useState<Profile[]>([]);
   const [podium, setPodium] = useState<PodiumRow[]>([]);
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [ranking, setRanking] = useState<Ranking[]>([]);
-  const [tiebreak, setTiebreak] = useState<string[]>([]);
   const [shown, setShown] = useState<Record<number, number>>({});
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -392,16 +389,12 @@ export default function Home() {
         nominee2_id: r.nominee2_id ?? null,
         total: Number(r.total),
         percentage: Number(r.percentage),
-        rank: r.rank,
-        is_tied: r.is_tied
+        rank: Number(r.rank)
       }))
     );
 
-    setTiebreak([]);
     setBusy(false);
   }
-
-  const topTied = ranking.filter((r) => r.is_tied && r.rank <= 3);
 
   function memberName(id: string | null) {
     if (!id) return "Membre";
@@ -414,15 +407,12 @@ export default function Home() {
     setBusy(true);
 
     const { error } = await supabase.rpc("admin_publish_podium", {
-      p_category_id: Number(adminCategory),
-      p_tiebreak_order: tiebreak
+      p_category_id: Number(adminCategory)
     });
 
     setMessage(
       error
-        ? error.message.includes("EGALITE")
-          ? "Égalité détectée : choisis l'ordre des ex æquo ci-dessous."
-          : error.message
+        ? error.message
         : "Podium calculé et révélé à tous les participants."
     );
 
@@ -573,10 +563,7 @@ export default function Home() {
               accept="image/*"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) {
-                  setPhotoFile(f);
-                  uploadPhoto(f);
-                }
+                if (f) uploadPhoto(f);
               }}
             />
           </label>
@@ -871,9 +858,6 @@ export default function Home() {
                         <div className="pct-big">
                           {Number(first.percentage).toFixed(1)}%
                         </div>
-                        <p className="muted">
-                          {first.votes_count} vote(s)
-                        </p>
                       </div>
                     )}
 
@@ -1007,6 +991,8 @@ export default function Home() {
 
               <p className="notice">
                 Le site compte les votes et calcule les pourcentages.
+                Les égalités sont départagées automatiquement par ordre
+                alphabétique du prénom.
               </p>
 
               <label>Catégorie</label>
@@ -1018,7 +1004,6 @@ export default function Home() {
                     e.target.value ? Number(e.target.value) : ""
                   );
                   setRanking([]);
-                  setTiebreak([]);
                 }}
               >
                 <option value="">Sélectionner</option>
@@ -1045,56 +1030,15 @@ export default function Home() {
                   <span>
                     {r.rank}. {memberName(r.nominee_id)}
                     {r.nominee2_id && ` + ${memberName(r.nominee2_id)}`}
-                    {r.is_tied ? " (égalité)" : ""}
                   </span>
 
-                  <b>
-                    {r.percentage.toFixed(1)}% · {r.total} vote(s)
-                  </b>
+                  <b>{r.percentage.toFixed(1)}%</b>
                 </div>
               ))}
 
-              {topTied.length > 0 && (
-                <div className="tie-box">
-                  <p className="notice">
-                    Égalité dans le top 3. Choisis l'ordre des ex æquo :
-                  </p>
-
-                  {topTied.map((r) => {
-                    const idx = tiebreak.indexOf(r.nominee_id);
-
-                    return (
-                      <button
-                        key={`${r.nominee_id}-${r.nominee2_id || ""}`}
-                        className={
-                          "tie-btn " + (idx >= 0 ? "picked" : "")
-                        }
-                        onClick={() =>
-                          setTiebreak((t) =>
-                            t.includes(r.nominee_id)
-                              ? t.filter((x) => x !== r.nominee_id)
-                              : [...t, r.nominee_id]
-                          )
-                        }
-                      >
-                        {idx >= 0 ? `${idx + 1}. ` : ""}
-                        {memberName(r.nominee_id)}
-                        {r.nominee2_id &&
-                          ` + ${memberName(r.nominee2_id)}`}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               <button
                 className="gold-button"
-                disabled={
-                  busy ||
-                  !adminCategory ||
-                  (topTied.length > 0 &&
-                    tiebreak.length < topTied.length)
-                }
+                disabled={busy || !adminCategory}
                 onClick={publishPodium}
               >
                 Lancer la révélation du podium
